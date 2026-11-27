@@ -54,6 +54,9 @@ model list is refreshed.
 openclaw onboard --nano-gpt-api-key <your-key>
 ```
 
+The key may also live in the `NANOGPT_API_KEY` environment variable (for example in
+`~/.openclaw/.env`); a key saved by onboarding takes precedence over it.
+
 ### Text models
 
 Reference any NanoGPT model with the `nano-gpt/` prefix:

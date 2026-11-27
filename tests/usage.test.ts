@@ -182,6 +182,7 @@ describe("usage hooks", () => {
     const resolveApiKeyFromConfigAndStore = vi.fn(() => "unused");
     const auth = await resolveUsageAuth({
       provider: PROVIDER_ID,
+      env: {},
       resolveApiKeyCandidatesFromConfigAndStore,
       resolveApiKeyFromConfigAndStore,
     } as never);
@@ -194,16 +195,26 @@ describe("usage hooks", () => {
   it("resolveUsageAuth falls back to the legacy resolver and then to null", async () => {
     const legacy = await resolveUsageAuth({
       provider: PROVIDER_ID,
+      env: {},
       resolveApiKeyFromConfigAndStore: () => "legacy-key",
     } as never);
     expect(legacy).toEqual({ token: "legacy-key" });
 
     const none = await resolveUsageAuth({
       provider: PROVIDER_ID,
+      env: {},
       resolveApiKeyCandidatesFromConfigAndStore: async () => [],
       resolveApiKeyFromConfigAndStore: () => undefined,
     } as never);
     expect(none).toBeNull();
+  });
+
+  it("resolveUsageAuth uses the declared env var when the host resolvers find nothing", async () => {
+    const hostResolvers = { resolveApiKeyCandidatesFromConfigAndStore: async () => [], resolveApiKeyFromConfigAndStore: () => undefined };
+    expect(await resolveUsageAuth({ provider: PROVIDER_ID, env: { NANOGPT_API_KEY: " env-only-key " }, ...hostResolvers } as never)).toEqual({
+      token: "env-only-key",
+    });
+    expect(await resolveUsageAuth({ provider: PROVIDER_ID, env: { NANOGPT_API_KEY: "  " }, ...hostResolvers } as never)).toBeNull();
   });
 
   it("fetchUsageSnapshot uses the context transport and follows the caller's signal", async () => {

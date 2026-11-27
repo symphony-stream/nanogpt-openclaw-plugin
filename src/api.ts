@@ -2,6 +2,24 @@
 
 export const NANOGPT_BASE_URL = "https://nano-gpt.com";
 
+/** Env vars this provider accepts; mirrors `setup.providers[].envVars` in the manifest. */
+export const PROVIDER_ENV_VARS = ["NANOGPT_API_KEY"] as const;
+
+/**
+ * Last-resort key lookup. The SDK's own env lookup cannot see an external
+ * plugin's declared env var in every host context: short-lived CLI processes
+ * keep a metadata snapshot without installed plugins, although the host has
+ * already loaded the value from ~/.openclaw/.env into the process environment.
+ * Host-owned sources (config, saved profiles, SDK env lookup) are tried first.
+ */
+export function readDeclaredEnvApiKey(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  for (const name of PROVIDER_ENV_VARS) {
+    const value = env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
 /** Error with the HTTP status and the vendor error type (`RATE_LIMITED`, ...) attached. */
 export class NanoGptApiError extends Error {
   readonly status: number;
@@ -31,6 +49,7 @@ export function readApiError(body: unknown): { message?: string; code?: string }
   if (body === null || body === undefined || body === "") return {};
   if (typeof body === "string") {
     const text = body.trim();
+    if (!text) return {};
     // Some routes answer with a JSON document serialized as a plain string.
     if (text.startsWith("{")) {
       try {

@@ -47,6 +47,15 @@ Living document for Codex CLI + human contributors. Keep this updated when behav
   content route (`/api/generate-video/content?...`), relative to the API origin, with
   `seed` at the root of the payload. `GET /api/check-balance` only answers POST.
 - Video generation is pay-as-you-go only; a 2s 480p clip on the default model costs $0.024.
+- The SDK's env lookup (`resolveEnvApiKey`, `isProviderApiKeyConfiguredAsync`) does not see an
+  external plugin's declared env var in short-lived host processes: `infer` commands keep a
+  metadata snapshot without installed plugins even though `~/.openclaw/.env` is loaded. The
+  plugin therefore reads `PROVIDER_ENV_VARS` itself as the last resort (`readDeclaredEnvApiKey`),
+  and `isConfiguredAsync` also consults the plugin's own resolution. Verified with a real host
+  and a deliberately invalid env-only key: the request reaches NanoGPT and gets 401.
+- `openclaw infer video providers` computes its `configured` flag from static facts only
+  (config entries, saved profiles, built-in env tables), so it shows `false` for an env-only
+  `nano-gpt` key even though auto-selection works. Do not "fix" the plugin for that flag.
 
 
 ## Commit and PR Conventions
@@ -131,7 +140,7 @@ Always link integration artifact paths when integration was run, e.g. `test_resu
 
 - Base URL: `https://nano-gpt.com/api/v1`
 - API mode: `openai-completions`
-- Auth: `NANOGPT_API_KEY` via onboarding flow only (not read directly from env)
+- Auth: `NANOGPT_API_KEY`, resolved in this order — inline `models.providers.nano-gpt.apiKey`, the profile saved by onboarding, the SDK env lookup, then the declared env var as a last resort (see Host Contract Gotchas)
 - Catalog behavior: dynamic fetch, cache per session
 - Dynamic model resolution: enabled (`resolveDynamicModel`)
 - Usage endpoints: `fetchUsageSnapshot` + `fetchBalance`

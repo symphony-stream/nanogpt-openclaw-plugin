@@ -6,6 +6,7 @@ import {
   type UnifiedModelCatalogProviderPlugin,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth";
+import { PROVIDER_ENV_VARS } from "./api.js";
 import { fetchDynamicCatalog, mapNanoModelToOpenClaw, NANOGPT_API_BASE } from "./catalog.js";
 import { buildStatusTool, STATUS_TOOL_NAME } from "./status-tool.js";
 import { fetchUsageSnapshot, PROVIDER_ID, PROVIDER_LABEL, resolveUsageAuth } from "./usage.js";
@@ -142,7 +143,7 @@ function apiKeyAuthMethod() {
     hint: "API key from your nano-gpt.com dashboard",
     optionKey: "nanoGptApiKey",
     flagName: "--nano-gpt-api-key",
-    envVar: "NANOGPT_API_KEY",
+    envVar: PROVIDER_ENV_VARS[0],
     promptMessage: "Enter your NanoGPT API key",
     wizard: {
       choiceId: "nano-gpt-api-key",
@@ -168,7 +169,7 @@ const plugin = definePluginEntry({
       id: PROVIDER_ID,
       label: PROVIDER_LABEL,
       docsPath: "/providers/nano-gpt",
-      envVars: ["NANOGPT_API_KEY"],
+      envVars: [...PROVIDER_ENV_VARS],
       auth: [apiKeyAuthMethod()],
       catalog: { order: "simple", run: runTextCatalog },
       resolveDynamicModel,

@@ -13,7 +13,7 @@ import type {
   ProviderResolveUsageAuthContext,
   ProviderResolvedUsageAuth,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { nanoGptRequest, type NanoGptRequestOptions } from "./api.js";
+import { nanoGptRequest, readDeclaredEnvApiKey, type NanoGptRequestOptions } from "./api.js";
 import type { ProviderUsageSnapshot } from "./sdk.js";
 import type { NanoGPTBalance, NanoGPTQuotaWindow, NanoGPTSubscriptionUsage } from "./types.js";
 
@@ -173,7 +173,10 @@ export function recommendsSubscription(status: NanoGptAccountStatus): boolean | 
 // Provider usage hooks (`openclaw status`)
 // ---------------------------------------------------------------------------
 
-/** Hands the resolved NanoGPT API key to the usage snapshot as its bearer token. */
+/**
+ * Hands the NanoGPT API key to the usage snapshot as its bearer token. Host-owned
+ * resolvers come first; the declared env var is the last resort, as for video.
+ */
 export async function resolveUsageAuth(
   ctx: ProviderResolveUsageAuthContext,
 ): Promise<ProviderResolvedUsageAuth | null> {
@@ -181,7 +184,8 @@ export async function resolveUsageAuth(
   const candidates = ctx.resolveApiKeyCandidatesFromConfigAndStore
     ? await ctx.resolveApiKeyCandidatesFromConfigAndStore({ providerIds })
     : [];
-  const apiKey = candidates[0] ?? ctx.resolveApiKeyFromConfigAndStore({ providerIds });
+  const apiKey =
+    candidates[0] ?? ctx.resolveApiKeyFromConfigAndStore({ providerIds }) ?? readDeclaredEnvApiKey(ctx.env);
   return apiKey ? { token: apiKey } : null;
 }
 

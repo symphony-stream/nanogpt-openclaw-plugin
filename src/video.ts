@@ -18,7 +18,7 @@ import {
   resolveEnvApiKey,
   resolveProviderAuthProfileApiKey,
 } from "openclaw/plugin-sdk/provider-auth";
-import { NANOGPT_BASE_URL, NanoGptApiError, nanoGptRequest } from "./api.js";
+import { NANOGPT_BASE_URL, NanoGptApiError, nanoGptRequest, readDeclaredEnvApiKey } from "./api.js";
 import { findVideoModel, getModelCatalog, peekModelCatalog, type NanoGptModelCatalog } from "./catalog.js";
 import type {
   VideoGenerationCapabilities,
@@ -225,8 +225,11 @@ export async function resolveVideoApiKey(ctx: {
   }).catch(() => undefined);
   if (profileKey) return profileKey;
 
-  // Env lookup goes through the SDK so the provider's registered envVars decide what counts.
-  return resolveEnvApiKey(PROVIDER_ID, ctx.env ?? process.env, { config: ctx.cfg })?.apiKey || undefined;
+  // Env lookup goes through the SDK first so the host's own resolution rules apply.
+  const env = ctx.env ?? process.env;
+  const sdkKey = resolveEnvApiKey(PROVIDER_ID, env, { config: ctx.cfg })?.apiKey;
+  if (sdkKey) return sdkKey;
+  return readDeclaredEnvApiKey(env);
 }
 
 // ---------------------------------------------------------------------------
@@ -785,7 +788,11 @@ export function buildVideoGenerationProvider(options: VideoRequestBodyOptions = 
       if (!catalog?.video.length) return {};
       return Object.fromEntries(catalog.video.map((model) => [model.id, catalogEntry(model)]));
     },
-    isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: PROVIDER_ID, profileTypes: ["api_key"], ...ctx }),
+    // The SDK check misses an env-only key in short-lived host processes, so the
+    // provider's own resolution decides as well.
+    isConfiguredAsync: async (ctx) =>
+      (await isProviderApiKeyConfiguredAsync({ provider: PROVIDER_ID, profileTypes: ["api_key"], ...ctx })) ||
+      Boolean(await resolveVideoApiKey(ctx)),
     resolveModelCapabilities: async ({ model }) =>
       capabilitiesFor(model.trim() || DEFAULT_VIDEO_MODEL, await getModelCatalog().catch(() => null)),
     generateVideo: (req) => generateVideo(req, options),

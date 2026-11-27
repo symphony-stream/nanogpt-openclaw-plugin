@@ -182,13 +182,30 @@ describe("resolveVideoApiKey", () => {
     expect(mockedEnvKey).toHaveBeenCalledWith("nano-gpt", { NANOGPT_API_KEY: "env-key" }, { config: {} });
 
     mockedEnvKey.mockReturnValue(null);
-    expect(await resolveVideoApiKey({ cfg: {} as never })).toBeUndefined();
+    expect(await resolveVideoApiKey({ cfg: {} as never, env: {} })).toBeUndefined();
   });
 
   it("falls through to the env var when the profile lookup throws", async () => {
     mockedProfileKey.mockRejectedValue(new Error("store unavailable"));
     mockedEnvKey.mockReturnValue({ apiKey: "env-key", source: "env" } as never);
     expect(await resolveVideoApiKey({ cfg: {} as never })).toBe("env-key");
+  });
+
+  it("reads the declared env var itself when the SDK lookup cannot see it", async () => {
+    // Reproduces an env-only key in a short-lived host process: the host loaded
+    // ~/.openclaw/.env, but the SDK's metadata snapshot has no external plugins.
+    mockedProfileKey.mockResolvedValue(undefined);
+    mockedEnvKey.mockReturnValue(null);
+
+    expect(await resolveVideoApiKey({ cfg: {} as never, env: { NANOGPT_API_KEY: "  env-only-key \n" } as never })).toBe("env-only-key");
+    // The configured flag follows the same resolution, so the provider is selectable.
+    await expect(buildVideoGenerationProvider().isConfiguredAsync({ cfg: {} as never, env: { NANOGPT_API_KEY: "env-only-key" } as never })).resolves.toBe(true);
+
+    // Missing or blank means not configured, never an empty bearer token.
+    for (const env of [{}, { NANOGPT_API_KEY: "" }, { NANOGPT_API_KEY: "   " }]) {
+      expect(await resolveVideoApiKey({ cfg: {} as never, env: env as never })).toBeUndefined();
+      await expect(buildVideoGenerationProvider().isConfiguredAsync({ cfg: {} as never, env: env as never })).resolves.toBe(false);
+    }
   });
 });
 
