@@ -1,9 +1,17 @@
 {
   "id": "nano-gpt",
   "name": "NanoGPT",
-  "version": "0.1.6",
-  "description": "NanoGPT provider plugin — AI model aggregator with OpenAI-compatible API",
+  "version": "0.2.0",
+  "description": "NanoGPT provider plugin — text models, video generation, and subscription tracking via an OpenAI-compatible API",
   "providers": ["nano-gpt"],
+  "setup": {
+    "providers": [
+      {
+        "id": "nano-gpt",
+        "envVars": ["NANOGPT_API_KEY"]
+      }
+    ]
+  },
   "providerAuthChoices": [
     {
       "provider": "nano-gpt",
@@ -19,6 +27,30 @@
       "onboardingScopes": ["text-inference"]
     }
   ],
+  "contracts": {
+    "usageProviders": ["nano-gpt"],
+    "videoGenerationProviders": ["nano-gpt"],
+    "tools": ["nano_gpt_status"]
+  },
+  "videoGenerationProviderMetadata": {
+    "nano-gpt": {
+      "authSignals": [
+        {
+          "provider": "nano-gpt"
+        }
+      ]
+    }
+  },
+  "toolMetadata": {
+    "nano_gpt_status": {
+      "authSignals": [
+        {
+          "provider": "nano-gpt"
+        }
+      ],
+      "replaySafe": true
+    }
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false

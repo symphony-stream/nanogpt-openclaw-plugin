@@ -1,18 +1,32 @@
 /**
  * NanoGPT Provider Plugin — Unit tests
  *
- * Tests the exported functions directly (no live OpenClaw instance needed).
+ * Tests the plugin entry and its exported helpers directly (no live OpenClaw
+ * instance needed). The usage snapshot lives in usage.test.ts.
  * Run: pnpm test
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import plugin, {
-  buildProvider,
-  resolveDynamicModel,
-  resolveUsageAuth,
-  fetchUsageSnapshot,
-  prepareExtraParams,
-} from "../src/provider";
+import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
+import type { ModelProviderDefinition, VideoGenerationProvider } from "../src/sdk";
+import { getModelCatalog } from "../src/catalog";
+import plugin, { buildProvider, prepareExtraParams, resolveDynamicModel } from "../src/provider";
+import { DEFAULT_VIDEO_MODEL, VIDEO_FALLBACK_MODELS } from "../src/video";
+import { STATUS_TOOL_NAME } from "../src/status-tool";
+import { jsonResponse, recordingApi } from "./helpers";
+
+vi.mock("openclaw/plugin-sdk/provider-auth", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/provider-auth")>();
+  return { ...actual, isProviderApiKeyConfiguredAsync: vi.fn() };
+});
+// The plugin warms the video catalog when it registers; keep that off the network.
+vi.mock("../src/catalog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/catalog")>();
+  return { ...actual, getModelCatalog: vi.fn(async () => null) };
+});
+
+const mockedIsConfigured = vi.mocked(isProviderApiKeyConfiguredAsync);
+const mockedGetCatalog = vi.mocked(getModelCatalog);
 
 // ---------------------------------------------------------------------------
 // Plugin export shape
@@ -26,6 +40,122 @@ describe("nano-gpt provider plugin", () => {
 
   it("should have id 'nano-gpt'", () => {
     expect(plugin.id).toBe("nano-gpt");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Plugin registration
+// ---------------------------------------------------------------------------
+
+describe("plugin registration", () => {
+  const realFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    mockedIsConfigured.mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    vi.restoreAllMocks();
+  });
+
+  it("registers the text provider with auth, catalog and usage hooks", () => {
+    const { api, registered, spies } = recordingApi();
+    plugin.register(api);
+
+    expect(spies.registerProvider).toHaveBeenCalledTimes(1);
+    const provider = registered.providers[0] as ModelProviderDefinition;
+    expect(provider.id).toBe("nano-gpt");
+    expect(provider.label).toBe("NanoGPT");
+    expect(provider.envVars).toEqual(["NANOGPT_API_KEY"]);
+    expect(provider.auth).toHaveLength(1);
+    expect(provider.auth?.[0]).toMatchObject({
+      id: "api-key",
+      kind: "api_key",
+      label: "NanoGPT API key",
+      wizard: { choiceId: "nano-gpt-api-key", groupId: "nano-gpt", groupLabel: "NanoGPT", methodId: "api-key", onboardingScopes: ["text-inference"] },
+    });
+    expect(provider.catalog).toMatchObject({ order: "simple" });
+    for (const hook of ["resolveDynamicModel", "prepareExtraParams", "wrapStreamFn", "resolveUsageAuth", "fetchUsageSnapshot"] as const) {
+      expect(typeof provider[hook], hook).toBe("function");
+    }
+  });
+
+  it("answers the catalog with the static baseline without a key and with live models for a key", async () => {
+    const { api, registered } = recordingApi();
+    plugin.register(api);
+    const provider = registered.providers[0] as ModelProviderDefinition;
+
+    const anonymous = await provider.catalog!.run({ resolveProviderApiKey: () => ({ apiKey: undefined }) } as never);
+    expect(anonymous).toEqual({ provider: buildProvider() });
+
+    globalThis.fetch = vi.fn(async () =>
+      jsonResponse({
+        object: "list",
+        data: [{ id: "openai/gpt-5.2", name: "GPT 5.2", pricing: { prompt: 1.75, completion: 14 }, capabilities: { vision: true, reasoning: true } }],
+      }),
+    ) as unknown as typeof fetch;
+    const live = await provider.catalog!.run({ resolveProviderApiKey: () => ({ apiKey: "test-key" }) } as never);
+
+    expect(live).toMatchObject({
+      provider: { api: "openai-completions", apiKey: "test-key", models: [expect.objectContaining({ id: "nano-gpt/openai/gpt-5.2" })] },
+    });
+    // The live catalog now feeds dynamic model resolution.
+    expect(resolveDynamicModel({ modelId: "nano-gpt/openai/gpt-5.2" })).toMatchObject({ name: "GPT 5.2", reasoning: true });
+  });
+
+  it("falls back to the static baseline when the live catalog fails", async () => {
+    const { api, registered } = recordingApi();
+    plugin.register(api);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    globalThis.fetch = vi.fn(async () => new Response("unauthorized", { status: 401 })) as unknown as typeof fetch;
+
+    const result = await (registered.providers[0] as ModelProviderDefinition).catalog!.run({
+      resolveProviderApiKey: () => ({ apiKey: "bad-key" }),
+    } as never);
+
+    expect(result).toEqual({ provider: buildProvider() });
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it("lists the text models in the unified model catalog", async () => {
+    const { api, registered } = recordingApi();
+    plugin.register(api);
+
+    const catalog = registered.modelCatalogs[0] as { provider: string; kinds: string[]; liveCatalog: (ctx: unknown) => Promise<unknown[]> };
+    expect(catalog.provider).toBe("nano-gpt");
+    expect(catalog.kinds).toEqual(["text"]);
+
+    const rows = await catalog.liveCatalog({ resolveProviderApiKey: () => ({ apiKey: undefined }) });
+    expect(rows).toEqual([
+      { kind: "text", provider: "nano-gpt", model: "nano-gpt/openai/gpt-5.2", label: "GPT-5.2 (via NanoGPT)", source: "live" },
+      { kind: "text", provider: "nano-gpt", model: "nano-gpt/anthropic/claude-opus-4.6", label: "Claude Opus 4.6 (via NanoGPT)", source: "live" },
+    ]);
+  });
+
+  it("registers NanoGPT as a video generation provider and warms its catalog", async () => {
+    const { api, registered } = recordingApi();
+    plugin.register(api);
+
+    const video = registered.videoProviders[0] as VideoGenerationProvider;
+    expect(video.id).toBe("nano-gpt");
+    expect(video.label).toBe("NanoGPT");
+    expect(video.defaultModel).toBe(DEFAULT_VIDEO_MODEL);
+    expect(video.models).toEqual(VIDEO_FALLBACK_MODELS);
+    expect(typeof video.generateVideo).toBe("function");
+
+    await expect(video.isConfiguredAsync!({} as never)).resolves.toBe(true);
+    expect(mockedIsConfigured).toHaveBeenCalledWith(expect.objectContaining({ provider: "nano-gpt" }));
+    expect(mockedGetCatalog).toHaveBeenCalled();
+  });
+
+  it("registers the status tool under its own name", () => {
+    const { api, registered } = recordingApi();
+    plugin.register(api);
+
+    expect(registered.tools).toHaveLength(1);
+    expect(registered.tools[0].tool).toMatchObject({ name: STATUS_TOOL_NAME });
+    expect(registered.tools[0].options).toEqual({ name: STATUS_TOOL_NAME });
   });
 });
 
@@ -110,120 +240,6 @@ describe("resolveDynamicModel (Phase 3)", () => {
     expect(model.cost.input).toBe(0);
     expect(model.cost.output).toBe(0);
   });
-});
-
-// ---------------------------------------------------------------------------
-// Usage auth — resolveUsageAuth
-// ---------------------------------------------------------------------------
-
-describe("resolveUsageAuth (Phase 4)", () => {
-  it("returns token when API key is available", async () => {
-    const result = await resolveUsageAuth({
-      resolveApiKeyFromConfigAndStore: () => "test-key-123",
-    });
-    expect(result).toEqual({ token: "test-key-123" });
-  });
-
-  it("returns null when no API key", async () => {
-    const result = await resolveUsageAuth({
-      resolveApiKeyFromConfigAndStore: () => undefined,
-    });
-    expect(result).toBeNull();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Usage snapshot — fetchUsageSnapshot (mocked network)
-// ---------------------------------------------------------------------------
-
-describe("fetchUsageSnapshot (mocked)", () => {
-  const realFetch = globalThis.fetch;
-  let mockFetch: ReturnType<typeof vi.fn>;
-
-  beforeEach(() => {
-    mockFetch = vi.fn();
-    globalThis.fetch = mockFetch;
-  });
-
-  afterEach(() => {
-    globalThis.fetch = realFetch;
-    vi.restoreAllMocks();
-  });
-
-  it("parses daily usage correctly", async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () =>
-        Promise.resolve({
-          dailyInputTokens: { used: 1_000_000, limit: 10_000_000 },
-        }),
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ balance: 12.5 }),
-    });
-
-    const result = await fetchUsageSnapshot({ token: "test-key" });
-
-    expect(result.period).toBe("daily");
-    expect(result.used).toBe(1_000_000);
-    expect(result.limit).toBe(10_000_000);
-    expect(result.balanceUsd).toBe(12.5);
-  });
-
-  it("falls back to weekly when daily is absent", async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () =>
-        Promise.resolve({
-          weeklyInputTokens: { used: 5_000_000, limit: 60_000_000 },
-        }),
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ balance: 0 }),
-    });
-
-    const result = await fetchUsageSnapshot({ token: "test-key" });
-
-    expect(result.period).toBe("monthly");
-    expect(result.used).toBe(5_000_000);
-    expect(result.limit).toBe(60_000_000);
-  });
-
-  it("throws when usage API returns non-ok", async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: false,
-      status: 401,
-      statusText: "Unauthorized",
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ balance: 0 }),
-    });
-
-    await expect(fetchUsageSnapshot({ token: "bad-key" })).rejects.toThrow(
-      "Usage API 401"
-    );
-  });
-
-  it("aborts on timeout", async () => {
-    // Simulate a real fetch: rejects if signal already aborted, otherwise hangs.
-    // When the timeout fires and aborts the controller, the pending fetch rejects.
-    mockFetch.mockImplementation((_url: string, opts?: { signal?: AbortSignal }) => {
-      if (opts?.signal?.aborted) {
-        return Promise.reject(new DOMException("Aborted", "AbortError"));
-      }
-      return new Promise((_, reject) => {
-        opts?.signal?.addEventListener("abort", () => {
-          reject(new DOMException("Aborted", "AbortError"));
-        });
-      });
-    });
-
-    const promise = fetchUsageSnapshot({ token: "test-key", timeoutMs: 20 });
-    await expect(promise).rejects.toThrow();
-  }, 10_000);
 });
 
 // ---------------------------------------------------------------------------

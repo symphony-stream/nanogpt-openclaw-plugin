@@ -1,102 +1,119 @@
-# nano-gpt-plugin
+# @forceconstant/nano-gpt
 
-NanoGPT provider plugin for OpenClaw
+NanoGPT provider plugin for OpenClaw: text models, video generation, and
+subscription tracking through nano-gpt.com.
+
+## Requirements
+
+- OpenClaw **2026.10.10 or newer** (built and tested against 2026.11.10).
+- A NanoGPT API key from your nano-gpt.com dashboard.
 
 ## Features
 
-- Dynamic model catalog from `https://nano-gpt.com/api/v1/models?detailed=true`
-- Auto-populates model capabilities (vision, reasoning, context window, pricing)
-- Handles `NANOGPT_API_KEY` environment variable
-- Provides `openclaw onboard --nano-gpt-api-key <key>` flow
-- Includes `include_usage: true` on all outgoing requests for accurate token tracking
-- Subscription usage tracking via `/api/subscription/v1/usage`
-- Balance checking via `/api/check-balance`
-- Supports all NanoGPT model families: OpenAI, Anthropic, Google, xAI, DeepSeek, Moonshot, Qwen, Groq, and 50+ more
+- Text models: dynamic catalog from `https://nano-gpt.com/api/v1/models?detailed=true`
+  with vision, reasoning, context window and pricing filled in per model.
+- Video generation through OpenClaw's `video_generate` tool. Modes, durations,
+  resolutions and aspect ratios are read per model from the live
+  `/api/v1/video-models` catalog instead of hardcoded tables.
+- Subscription check: quota windows and pay-as-you-go balance in
+  `openclaw status --usage`, plus the `nano_gpt_status` agent tool.
+- `nano_gpt_status` also lists and searches every catalog NanoGPT publishes:
+  text, video, image, audio and embedding models.
+- Onboarding with `openclaw onboard --nano-gpt-api-key <key>`.
+
+Video generation is **not** included in the NanoGPT subscription: every video is
+billed to the pay-as-you-go balance.
 
 ## Installation
 
-### From clawhub
+### Local build
+
+```bash
+npm install
+npm run build
+npm pack --pack-destination /tmp
+openclaw plugins install npm-pack:/tmp/forceconstant-nano-gpt-<version>.tgz --force --accept-capabilities
+```
+
+### From ClawHub
 
 ```bash
 openclaw plugins install clawhub:@forceconstant/nano-gpt
-openclaw onboard --non-interactive --nano-gpt-api-key "$NANOGPT_API_KEY" --flow quickstart
-```
-- Note for multi-agent setups, you will need to copy the auth-profile.json to each agent.
-- Recommend also deleting each agents models.json to make sure all models are up to date.
-
-### Local development
-
-Clone this repository and link it:
-
-```bash
-git clone <this-repo>
-cd nano-gpt-plugin
-pnpm install
-pnpm run build
 ```
 
-Then, in your OpenClaw workspace, you can use the plugin by referencing the built `dist` directory.
+The ClawHub release is the upstream 0.1.x line; it predates video generation
+and needs OpenClaw ≤ 2026.4.x to build. For multi-agent setups, copy
+`auth-profile.json` to each agent and delete each agent's `models.json` so the
+model list is refreshed.
 
 ## Usage
 
-### Onboarding
-
-To add your NanoGPT API key:
+### Onboard
 
 ```bash
 openclaw onboard --nano-gpt-api-key <your-key>
 ```
 
-This will store the key in your OpenClaw configuration.
+### Text models
 
-### Using models
-
-Once onboarded, you can use any model from NanoGPT by referencing it with the `nano-gpt/` prefix:
+Reference any NanoGPT model with the `nano-gpt/` prefix:
 
 ```bash
-openclaw chat --model nano-gpt/openai/gpt-5.2 "Hello, world!"
+openclaw models list --provider nano-gpt --refresh
+openclaw models set nano-gpt/anthropic/claude-opus-4.6
 ```
 
-Or in your agent configuration:
+### Video
 
-```json
-{
-  "model": "nano-gpt/anthropic/claude-opus-4.6"
-}
-```
-
-### Usage and balance
-
-To check your usage and balance:
+Ask the agent to generate a video, or drive the same provider from the CLI:
 
 ```bash
-openclaw status
+openclaw infer video providers --json
+openclaw infer video generate \
+  --model nano-gpt/bytedance-seedance-v1-pro-fast \
+  --prompt "A lobster surfing at sunset" \
+  --duration 5 --resolution 480P \
+  --output ./clip.mp4
 ```
 
-This will show your daily/monthly token usage and remaining balance.
+Omit `--model` to use the default (`bytedance-seedance-v1-pro-fast`). Image and
+video references go through `video_generate`'s `image`/`images`/`video` inputs
+when the model supports them; `providerOptions` accepts `seed` (number) and
+`negative_prompt` (string).
+
+Generated videos are downloaded when they finish because NanoGPT only hosts
+them for about a day.
+
+### Subscription and balance
+
+```bash
+openclaw status --usage
+```
+
+In chat, ask the agent to check the subscription or to list available models; it
+calls `nano_gpt_status`, which takes `action: "status" | "models"` with optional
+`kind`, `query` and `limit`.
 
 ## Configuration
 
-The plugin does not require any additional configuration beyond the API key.
+The plugin does not require any configuration beyond the API key.
 
 ## Development
 
-### Building
-
 ```bash
-pnpm run build
+npm install
+npm run build   # tsc -> dist/
+npm test        # vitest
+npm run lint    # tsc --noEmit
 ```
 
-### Testing
+`openclaw` is pinned as a dev dependency because the plugin compiles against
+the SDK declarations shipped with that exact version.
+
+`get_models.bsh` lists the model catalogs from a shell:
 
 ```bash
-pnpm test
-```
-
-### Linting
-
-```bash
-pnpm run lint
+NANOGPT_API_KEY=<key> ./get_models.bsh [text|video|image|audio|embedding|all]
 ```
 
 ## License

@@ -1,5 +1,29 @@
 #!/bin/bash
+# Lists every model catalog NanoGPT publishes.
+# Usage: NANOGPT_API_KEY=<key> ./get_models.bsh [text|video|image|audio|embedding|all]
 
-curl --request GET \
-  --url 'https://nano-gpt.com/api/subscription/v1/models?detailed=true' \
-  --header 'Authorization: Bearer $NANOGPT_API_TOKEN' | jq
+set -euo pipefail
+
+MODE="${1:-all}"
+BASE="https://nano-gpt.com"
+
+declare -A PATHS=(
+  [text]="/api/v1/models?detailed=true"
+  [video]="/api/v1/video-models"
+  [image]="/api/v1/image-models"
+  [audio]="/api/v1/audio-models"
+  [embedding]="/api/v1/embedding-models"
+)
+
+list() {
+  local kind="$1"
+  curl -sS --request GET --url "${BASE}${PATHS[$kind]}" \
+    --header "Authorization: Bearer ${NANOGPT_API_KEY:?set NANOGPT_API_KEY}" \
+    | jq --arg kind "$kind" '{kind: $kind, count: (.data | length), failed: (.error // null), data: [.data[]? | {id, name, owned_by, capabilities}]}'
+}
+
+if [[ "$MODE" == "all" ]]; then
+  for kind in text video image audio embedding; do list "$kind"; done
+else
+  list "$MODE"
+fi

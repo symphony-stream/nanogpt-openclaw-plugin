@@ -1,11 +1,31 @@
-import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
-import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { fetchDynamicCatalog, mapNanoModelToOpenClaw } from "./catalog";
+import {
+  definePluginEntry,
+  type OpenClawPluginApi,
+  type ProviderCatalogContext,
+  type ProviderCatalogResult,
+  type UnifiedModelCatalogProviderPlugin,
+} from "openclaw/plugin-sdk/plugin-entry";
+import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth";
+import { fetchDynamicCatalog, mapNanoModelToOpenClaw, NANOGPT_API_BASE } from "./catalog.js";
+import { buildStatusTool, STATUS_TOOL_NAME } from "./status-tool.js";
+import { fetchUsageSnapshot, PROVIDER_ID, PROVIDER_LABEL, resolveUsageAuth } from "./usage.js";
+import { buildVideoGenerationProvider, warmVideoCatalog, type VideoRequestBodyOptions } from "./video.js";
+
+/** A catalog hook answers with one provider or a map of them; this plugin always returns one. */
+type ModelProviderConfig = Extract<ProviderCatalogResult, { provider: unknown }>["provider"];
+
+/** Reads the provider entries out of a catalog result, whichever shape it has. */
+function catalogProviders(result: ProviderCatalogResult | null | undefined): ModelProviderConfig[] {
+  if (!result) return [];
+  if ("provider" in result && result.provider) return [result.provider];
+  if ("providers" in result && result.providers) return Object.values(result.providers);
+  return [];
+}
 
 // ---------------------------------------------------------------------------
 // Hardcoded catalog — Phase 1 static baseline
-// These models are representative of what NanoGPT actually serves.
-// Phase 2 will replace this with a dynamic fetch from /api/v1/models.
+// These models are representative of what NanoGPT actually serves. It is only
+// used when the live catalog cannot be fetched.
 // ---------------------------------------------------------------------------
 
 let cachedDynamicModels: ReturnType<typeof mapNanoModelToOpenClaw>[] | null = null;
@@ -41,7 +61,7 @@ const STATIC_MODELS: ModelProviderConfig["models"] = [
 export function buildProvider(): ModelProviderConfig {
   return {
     api: "openai-completions",
-    baseUrl: "https://nano-gpt.com/api/v1",
+    baseUrl: NANOGPT_API_BASE,
     models: STATIC_MODELS,
   };
 }
@@ -81,90 +101,27 @@ export function resolveDynamicModel(ctx: { modelId: string }): ReturnType<typeof
   };
 }
 
-/** Phase 4 usage auth — resolves API key from config/env */
-export async function resolveUsageAuth(ctx: {
-  resolveApiKeyFromConfigAndStore: (params: { providerIds: string[] }) => string | undefined;
-}): Promise<{ token: string } | null> {
-  const apiKey = ctx.resolveApiKeyFromConfigAndStore({ providerIds: ["nano-gpt"] });
-  return apiKey ? { token: apiKey } : null;
-}
-
-/** Phase 4 usage snapshot — fetches daily tokens used + account balance */
-export async function fetchUsageSnapshot(ctx: {
-  token: string;
-  timeoutMs?: number;
-  fetchFn?: typeof fetch;
-}): Promise<{
-  period: "daily" | "monthly";
-  used: number;
-  limit: number;
-  balanceUsd: number;
-}> {
-  const { token = "", timeoutMs = 10_000, fetchFn = globalThis.fetch } = ctx;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const [usageRes, balanceRes] = await Promise.all([
-      fetchFn("https://nano-gpt.com/api/subscription/v1/usage", {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      }),
-      fetchFn("https://nano-gpt.com/api/check-balance", {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      }),
-    ]);
-
-    clearTimeout(timer);
-
-    if (!usageRes.ok) throw new Error(`Usage API ${usageRes.status}`);
-    if (!balanceRes.ok) throw new Error(`Balance API ${balanceRes.status}`);
-
-    const usageData = (await usageRes.json()) as {
-      dailyInputTokens?: { used: number; limit: number };
-      weeklyInputTokens?: { used: number; limit: number };
-    };
-    const balanceData = (await balanceRes.json()) as { balance: number };
-
-    const daily = usageData.dailyInputTokens;
-    const period: "daily" | "monthly" = daily ? "daily" : "monthly";
-    const used = daily?.used ?? usageData.weeklyInputTokens?.used ?? 0;
-    const limit = daily?.limit ?? usageData.weeklyInputTokens?.limit ?? 0;
-
-    return {
-      period,
-      used,
-      limit,
-      balanceUsd: balanceData.balance ?? 0,
-    };
-  } catch (err) {
-    clearTimeout(timer);
-    throw err;
-  }
-}
-
-/** Phase 2 dynamic catalog builder */
-export async function buildProviderWithDiscovery(ctx: {
-  resolveProviderApiKey: (providerId: string) => { apiKey?: string };
-}): Promise<ModelProviderConfig> {
-  const { apiKey } = ctx.resolveProviderApiKey("nano-gpt");
+/** Live text catalog — Phase 2. NanoGPT's model list when a key is available, else the static baseline. */
+async function runTextCatalog(ctx: ProviderCatalogContext): Promise<ProviderCatalogResult> {
+  const { apiKey } = ctx.resolveProviderApiKey(PROVIDER_ID);
   if (!apiKey) {
-    return buildProvider();
+    return { provider: buildProvider() };
   }
   try {
-    const dynamic = await fetchDynamicCatalog({
-      resolveProviderApiKey: ctx.resolveProviderApiKey,
-    } as Parameters<typeof fetchDynamicCatalog>[0]);
+    const dynamic = await fetchDynamicCatalog(ctx);
     if (dynamic) {
       cachedDynamicModels = dynamic.models;
-      return dynamic;
+      return {
+        provider: {
+          ...dynamic,
+          apiKey,
+        },
+      };
     }
   } catch (e) {
     console.warn("Failed to fetch dynamic NanoGPT catalog, falling back to static:", e);
   }
-  return buildProvider();
+  return { provider: buildProvider() };
 }
 
 /** Prepare extra params for requests — adds stream_options with include_usage for token tracking */
@@ -176,78 +133,101 @@ export function prepareExtraParams(ctx: { extraParams?: Record<string, unknown> 
 // ---------------------------------------------------------------------------
 // Plugin entry — wires the above into OpenClaw's plugin system
 // ---------------------------------------------------------------------------
-const plugin = defineSingleProviderPluginEntry({
-  id: "nano-gpt",
-  name: "NanoGPT",
+
+function apiKeyAuthMethod() {
+  return createProviderApiKeyAuthMethod({
+    providerId: PROVIDER_ID,
+    methodId: "api-key",
+    label: "NanoGPT API key",
+    hint: "API key from your nano-gpt.com dashboard",
+    optionKey: "nanoGptApiKey",
+    flagName: "--nano-gpt-api-key",
+    envVar: "NANOGPT_API_KEY",
+    promptMessage: "Enter your NanoGPT API key",
+    wizard: {
+      choiceId: "nano-gpt-api-key",
+      choiceLabel: "NanoGPT API key",
+      groupId: "nano-gpt",
+      groupLabel: "NanoGPT",
+      groupHint: "API key from your nano-gpt.com dashboard",
+      methodId: "api-key",
+      onboardingScopes: ["text-inference"],
+    },
+  });
+}
+
+const plugin = definePluginEntry({
+  id: PROVIDER_ID,
+  name: PROVIDER_LABEL,
   description:
-    "NanoGPT provider plugin — dynamic model catalog, usage tracking, and balance checking via nano-gpt.com",
+    "NanoGPT provider plugin — text models, video generation, and subscription/usage tracking via nano-gpt.com",
 
-  provider: {
-    label: "NanoGPT",
-    docsPath: "/providers/nano-gpt",
-
-    auth: [
-      {
-        methodId: "api-key",
-        label: "NanoGPT API key",
-        hint: "API key from your nano-gpt.com dashboard",
-        optionKey: "nanoGptApiKey",
-        flagName: "--nano-gpt-api-key",
-        envVar: "NANOGPT_API_KEY",
-        promptMessage: "Enter your NanoGPT API key",
-      },
-    ],
-
-    catalog: {
-      order: "simple",
-      run: async (ctx) => {
-        const { apiKey } = ctx.resolveProviderApiKey("nano-gpt");
-        if (!apiKey) {
-          return { provider: buildProvider() };
-        }
-        try {
-          const dynamic = await fetchDynamicCatalog({
-            resolveProviderApiKey: ctx.resolveProviderApiKey,
-          } as Parameters<typeof fetchDynamicCatalog>[0]);
-          if (dynamic) {
-            cachedDynamicModels = dynamic.models;
-            return {
-              provider: {
-                ...dynamic,
-                apiKey,
-              },
-            };
-          }
-        } catch (e) {
-          console.warn("Failed to fetch dynamic NanoGPT catalog, falling back to static:", e);
-        }
-        return { provider: buildProvider() };
-      },
-    },
-
-    resolveDynamicModel,
-    prepareExtraParams,
-    wrapStreamFn: (ctx) => {
-      if (!ctx.streamFn) return undefined;
-      const inner = ctx.streamFn;
-      return (model, context, options) => {
-        const originalOnPayload = options?.onPayload;
-        return inner(model, context, {
-          ...options,
-          onPayload: (payload) => {
-            if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-              const p = payload as Record<string, unknown>;
-              if (!p.stream_options) {
-                p.stream_options = { include_usage: true };
+  register(api: OpenClawPluginApi) {
+    // Text inference: catalog, onboarding auth, dynamic model ids, usage tracking.
+    api.registerProvider({
+      id: PROVIDER_ID,
+      label: PROVIDER_LABEL,
+      docsPath: "/providers/nano-gpt",
+      envVars: ["NANOGPT_API_KEY"],
+      auth: [apiKeyAuthMethod()],
+      catalog: { order: "simple", run: runTextCatalog },
+      resolveDynamicModel,
+      prepareExtraParams,
+      wrapStreamFn: (ctx) => {
+        if (!ctx.streamFn) return undefined;
+        const inner = ctx.streamFn;
+        return (model, context, options) => {
+          const originalOnPayload = options?.onPayload;
+          return inner(model, context, {
+            ...options,
+            onPayload: (payload) => {
+              if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+                const p = payload as Record<string, unknown>;
+                if (!p.stream_options) {
+                  p.stream_options = { include_usage: true };
+                }
               }
-            }
-            return originalOnPayload?.(payload, model);
-          },
-        });
-      };
-    },
+              return originalOnPayload?.(payload, model);
+            },
+          });
+        };
+      },
+      resolveUsageAuth,
+      fetchUsageSnapshot,
+    });
+
+    // Lists the text models in `openclaw models list` and the model picker.
+    api.registerModelCatalogProvider({
+      provider: PROVIDER_ID,
+      kinds: ["text"],
+      liveCatalog: async (ctx) => {
+        const models = catalogProviders(await runTextCatalog(ctx)).flatMap((provider) => provider.models ?? []);
+        return models.map((model) => ({
+          kind: "text",
+          provider: PROVIDER_ID,
+          model: model.id,
+          ...(model.name ? { label: model.name } : {}),
+          source: "live",
+        }));
+      },
+    } satisfies UnifiedModelCatalogProviderPlugin);
+
+    // Video: plugs NanoGPT's video models into `video_generate`.
+    api.registerVideoGenerationProvider(buildVideoGenerationProvider({ resizeImage: imageResizer(api) }));
+
+    // Subscription check + model lookup for the agent.
+    api.registerTool(buildStatusTool({ getConfig: () => api.config }), { name: STATUS_TOOL_NAME });
+
+    warmVideoCatalog();
   },
 });
 
-export default plugin;
+/** Lets local reference images be shrunk to NanoGPT's 4 MB upload cap. */
+function imageResizer(api: OpenClawPluginApi): VideoRequestBodyOptions["resizeImage"] {
+  const resizeToJpeg = api.runtime?.media?.resizeToJpeg;
+  if (!resizeToJpeg) return undefined;
+  return async (buffer) => Buffer.from(await resizeToJpeg({ buffer, maxSide: 1920, quality: 85 }));
+}
 
+export default plugin;
+export { fetchUsageSnapshot, resolveUsageAuth };

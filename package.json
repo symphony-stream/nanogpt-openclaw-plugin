@@ -1,7 +1,7 @@
 {
   "name": "@forceconstant/nano-gpt",
-  "version": "0.1.6",
-  "description": "NanoGPT provider plugin for OpenClaw — dynamic model catalog, auth, and usage tracking",
+  "version": "0.2.0",
+  "description": "NanoGPT provider plugin for OpenClaw — dynamic model catalog, video generation, auth, and subscription tracking",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -30,23 +30,24 @@
       "nano-gpt"
     ],
     "compat": {
-      "pluginApi": ">=2026.4.4",
-      "minGatewayVersion": ">=2026.4.4"
+      "pluginApi": ">=2026.10.10",
+      "minGatewayVersion": ">=2026.10.10"
     },
     "build": {
-      "openclawVersion": "2026.4.8",
-      "pluginSdkVersion": "2026.4.8"
+      "openclawVersion": "2026.11.10",
+      "pluginSdkVersion": "2026.11.10"
     }
   },
   "keywords": [
     "openclaw",
     "provider",
     "nano-gpt",
-    "ai"
+    "ai",
+    "video-generation"
   ],
   "license": "MIT",
   "peerDependencies": {
-    "openclaw": ">=2026.4.4"
+    "openclaw": ">=2026.10.10"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -55,7 +56,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.5.2",
-    "openclaw": "^2026.4.8",
+    "openclaw": "2026.11.10",
     "typescript": "^6.0.2",
     "vitest": "^3.1.4"
   }

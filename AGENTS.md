@@ -15,14 +15,38 @@ Living document for Codex CLI + human contributors. Keep this updated when behav
 - `AGENTS.md`: operational guide for Codex/humans
 - `PLAN.md`: planning and replanning notes
 - `README.md`: user-facing setup/usage documentation
-- `openclaw.plugin.json`: plugin metadata and auth config
+- `openclaw.plugin.json`: plugin metadata, auth config, and capability contracts
 - `package.json`: scripts + package metadata
-- `src/provider.ts`: provider entry/registration logic
-- `src/catalog.ts`: NanoGPT model catalog client + mapping
-- `src/usage.ts`: usage and balance clients
+- `src/index.ts`: re-exports the plugin entry
+- `src/provider.ts`: plugin entry; registers the text provider, its model catalog, the video provider, and the status tool
+- `src/catalog.ts`: text catalog fetch + all-model catalog (text/video/image/audio/embedding) with cache, pricing summaries
+- `src/video.ts`: `video_generate` provider — capabilities from the video-models catalog, submit/poll/download
+- `src/usage.ts`: subscription usage + balance clients and the provider usage hooks
+- `src/status-tool.ts`: `nano_gpt_status` agent tool
+- `src/api.ts`: base URL, auth headers, error decoding
+- `src/sdk.ts`: SDK contract types derived from `OpenClawPluginApi`
 - `src/types.ts`: API response/request types
-- `tests/provider.test.ts`: provider unit tests
+- `tests/`: Vitest unit tests (`helpers.ts` holds fixtures and a recording plugin API)
+- `get_models.bsh`: lists the model catalogs from a shell
 - `test_results/<YYYY-MM-DD>/`: integration test artifacts
+
+## Host Contract Gotchas
+
+- Built on the public SDK only: `openclaw/plugin-sdk/plugin-entry` (`definePluginEntry`)
+  and `openclaw/plugin-sdk/provider-auth`. `plugin-sdk/provider-entry`
+  (`defineSingleProviderPluginEntry`) is private-local since July 2026 and has no
+  shipped declarations; the oldest OpenClaw this code compiles against is 2026.10.10.
+- Relative imports in `src/` must keep their `.js` extension: the package is
+  `"type": "module"`, so extensionless imports produce a `dist/` that Node cannot load.
+- `openclaw plugins validate --entry` is for tool/feature plugins. Verify this plugin
+  with `npm pack` + `openclaw plugins install npm-pack:<tgz> --force --accept-capabilities`,
+  then `openclaw plugins inspect nano-gpt --runtime` and `openclaw plugins doctor`.
+- The host only calls the usage hooks and lists the video provider when the manifest
+  declares them: `contracts.usageProviders` and `contracts.videoGenerationProviders`.
+- `GET /api/video/status` returns the finished video as a signed path on NanoGPT's
+  content route (`/api/generate-video/content?...`), relative to the API origin, with
+  `seed` at the root of the payload. `GET /api/check-balance` only answers POST.
+- Video generation is pay-as-you-go only; a 2s 480p clip on the default model costs $0.024.
 
 
 ## Commit and PR Conventions
