@@ -9,7 +9,7 @@
  */
 
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
-import { nanoGptRequest } from "./api.js";
+import { NanoGptApiError, nanoGptRequest, type NanoGptRequestOptions } from "./api.js";
 import type {
   NanoGPTEmbeddingModel,
   NanoGPTListResponse,
@@ -25,23 +25,46 @@ export const NANOGPT_API_BASE = "https://nano-gpt.com/api/v1";
 // Model field mapper
 // ---------------------------------------------------------------------------
 
-/**
- * Maps a raw NanoGPT model object to OpenClaw's internal model representation.
- * Defensively handles null / missing fields with safe defaults.
- */
-export function mapNanoModelToOpenClaw(raw: NanoGPTModel): {
+/** One chat model as the provider catalog publishes it. */
+export interface MappedTextModel {
   id: string;
   name: string;
   reasoning: boolean;
   input: ("text" | "image")[];
+  /** USD per million tokens, the unit OpenClaw's catalog and usage accounting use. */
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
-  contextWindow: number;
+  /** Absent when NanoGPT does not report it, so the runtime supplies its own estimate. */
+  contextWindow?: number;
   maxTokens: number;
   compat: { supportsUsageInStreaming: true };
-} {
-  // Pricing is in $/million tokens — convert to per-token cost
-  const promptPrice = raw.pricing?.prompt ?? 0;
-  const completionPrice = raw.pricing?.completion ?? 0;
+}
+
+/** Output budget used when NanoGPT does not report a maximum; the catalog row requires one. */
+export const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
+
+function nonNegative(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** A token limit has to be positive: zero is a valid price, never a valid window or budget. */
+function positive(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * Maps a raw NanoGPT model object to a provider catalog row.
+ *
+ * NanoGPT quotes prompt and completion prices per million tokens, matching the
+ * catalog unit, and cache prices per thousand tokens, which are scaled up.
+ * Fields NanoGPT omits are left out rather than invented, except the required
+ * output budget.
+ */
+export function mapNanoModelToOpenClaw(raw: NanoGPTModel): MappedTextModel {
+  const promptPrice = nonNegative(raw.pricing?.prompt);
+  const completionPrice = nonNegative(raw.pricing?.completion);
+  const cacheReadPrice = nonNegative(raw.pricing?.cacheReadInputPer1kTokens);
+  const cacheWritePrice = nonNegative(raw.pricing?.cacheWriteInputPer1kTokens);
+  const contextWindow = positive(raw.context_length);
 
   return {
     // Prepend "nano-gpt/" so the model ID is namespaced to this provider
@@ -50,13 +73,13 @@ export function mapNanoModelToOpenClaw(raw: NanoGPTModel): {
     reasoning: raw.capabilities?.reasoning ?? false,
     input: (raw.capabilities?.vision ? ["text", "image"] : ["text"]) as ("text" | "image")[],
     cost: {
-      input: promptPrice / 1_000_000,
-      output: completionPrice / 1_000_000,
-      cacheRead: 0,
-      cacheWrite: 0,
+      input: promptPrice ?? 0,
+      output: completionPrice ?? 0,
+      cacheRead: (cacheReadPrice ?? 0) * 1_000,
+      cacheWrite: (cacheWritePrice ?? 0) * 1_000,
     },
-    contextWindow: raw.context_length ?? 128_000,
-    maxTokens: raw.max_output_tokens ?? 8_192,
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    maxTokens: positive(raw.max_output_tokens) ?? DEFAULT_MAX_OUTPUT_TOKENS,
     compat: { supportsUsageInStreaming: true },
   };
 }
@@ -68,43 +91,59 @@ export function mapNanoModelToOpenClaw(raw: NanoGPTModel): {
 export interface DynamicCatalogResult {
   api: "openai-completions";
   baseUrl: string;
-  models: ReturnType<typeof mapNanoModelToOpenClaw>[];
+  models: MappedTextModel[];
+  /** Model ids exactly as the server listed them, without the provider prefix. */
+  modelIds: string[];
 }
+
+const TEXT_CATALOG_PATH = "/api/v1/models?detailed=true";
+export const TEXT_CATALOG_TIMEOUT_MS = 10_000;
 
 /**
  * Fetches the live text model catalog from nano-gpt.com.
  *
  * Returns null if no API key is available (catalog is skipped gracefully).
- * Throws on network or HTTP errors so the caller can handle them explicitly.
+ * Throws `NanoGptApiError` on network or HTTP errors so the caller can report
+ * whether the listing was rejected or merely unavailable.
  */
 export async function fetchDynamicCatalog(
-  ctx: ProviderCatalogContext & { signal?: AbortSignal },
+  ctx: ProviderCatalogContext & { signal?: AbortSignal; fetchFn?: typeof fetch },
 ): Promise<DynamicCatalogResult | null> {
-  const { resolveProviderApiKey, signal } = ctx;
-  const { apiKey } = resolveProviderApiKey("nano-gpt");
-
+  const { apiKey } = ctx.resolveProviderApiKey("nano-gpt");
   if (!apiKey) return null;
 
-  const response = await fetch(`${NANOGPT_API_BASE}/models?detailed=true`, {
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    signal,
+  const body = await nanoGptRequest<NanoGPTModelsResponse>(TEXT_CATALOG_PATH, {}, {
+    apiKey,
+    signal: ctx.signal,
+    timeoutMs: TEXT_CATALOG_TIMEOUT_MS,
+    ...(ctx.fetchFn ? { fetchFn: ctx.fetchFn } : {}),
+    errorLabel: "NanoGPT catalog fetch",
   });
 
-  if (!response.ok) {
-    throw new Error(`NanoGPT catalog fetch failed: ${response.status} ${response.statusText}`);
-  }
-
-  const body = (await response.json()) as NanoGPTModelsResponse;
-  const models = (body.data ?? []).map((m) => mapNanoModelToOpenClaw(m));
-
+  const listed = (body.data ?? []).filter((model) => Boolean(model) && typeof model.id === "string");
   return {
     api: "openai-completions",
     baseUrl: NANOGPT_API_BASE,
-    models,
+    models: listed.map(mapNanoModelToOpenClaw),
+    modelIds: listed.map((model) => model.id),
   };
+}
+
+export type CredentialCheck = "ok" | "rejected" | "unknown";
+
+/**
+ * Decides whether a key really belongs to the account. `/models` is public and
+ * answers an invalid key with an ordinary listing, so a rejected credential
+ * would otherwise go unnoticed; the usage endpoint does reject bad keys, and
+ * reading it costs nothing.
+ */
+export async function checkApiKey(apiKey: string, opts: Omit<NanoGptRequestOptions, "apiKey" | "errorLabel"> = {}): Promise<CredentialCheck> {
+  try {
+    await nanoGptRequest<unknown>("/api/subscription/v1/usage", {}, { ...opts, apiKey, timeoutMs: opts.timeoutMs ?? TEXT_CATALOG_TIMEOUT_MS, errorLabel: "NanoGPT credential check" });
+    return "ok";
+  } catch (error) {
+    return error instanceof NanoGptApiError && (error.status === 401 || error.status === 403) ? "rejected" : "unknown";
+  }
 }
 
 // ---------------------------------------------------------------------------

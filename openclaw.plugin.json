@@ -1,9 +1,14 @@
 {
   "id": "nano-gpt",
   "name": "NanoGPT",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "NanoGPT provider plugin — text models, video generation, and subscription tracking via an OpenAI-compatible API",
   "providers": ["nano-gpt"],
+  "modelCatalog": {
+    "discovery": {
+      "nano-gpt": "refreshable"
+    }
+  },
   "setup": {
     "providers": [
       {

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { NanoGptApiError, PROVIDER_ENV_VARS, readApiError, readDeclaredEnvApiKey } from "../src/api";
+import {
+  isCredentialReference,
+  NanoGptApiError,
+  PROVIDER_ENV_VARS,
+  readApiError,
+  readDeclaredEnvApiKey,
+  usableApiKey,
+} from "../src/api";
 
 describe("readApiError", () => {
   it("reads the documented { error: { message, type } } shape", () => {
@@ -54,5 +61,24 @@ describe("readDeclaredEnvApiKey", () => {
 
   it("ignores unrelated variables", () => {
     expect(readDeclaredEnvApiKey({ OPENAI_API_KEY: "sk-other", NANO_GPT_API_KEY: "typo" })).toBeUndefined();
+  });
+});
+
+describe("credential references", () => {
+  it("recognizes an ALL_CAPS identifier as a reference, never as a key", () => {
+    expect(isCredentialReference("NANOGPT_API_KEY")).toBe(true);
+    expect(isCredentialReference(" nano_gpt_key ".toUpperCase())).toBe(true);
+    for (const key of ["sk-nano-123e4567-e89b-12d3-a456-426614174000", "123e4567-e89b-12d3-a456-426614174000", "test-key", "key-a", "abc", ""]) {
+      expect(isCredentialReference(key), key).toBe(false);
+    }
+    expect(isCredentialReference(undefined)).toBe(false);
+    expect(isCredentialReference(null)).toBe(false);
+  });
+
+  it("usableApiKey trims a real key and drops blanks and references", () => {
+    expect(usableApiKey("  sk-nano-test  ")).toBe("sk-nano-test");
+    expect(usableApiKey("NANOGPT_API_KEY")).toBeUndefined();
+    expect(usableApiKey("   ")).toBeUndefined();
+    expect(usableApiKey(undefined)).toBeUndefined();
   });
 });

@@ -18,7 +18,7 @@ import {
   resolveEnvApiKey,
   resolveProviderAuthProfileApiKey,
 } from "openclaw/plugin-sdk/provider-auth";
-import { NANOGPT_BASE_URL, NanoGptApiError, nanoGptRequest, readDeclaredEnvApiKey } from "./api.js";
+import { NANOGPT_BASE_URL, NanoGptApiError, nanoGptRequest, readDeclaredEnvApiKey, usableApiKey } from "./api.js";
 import { findVideoModel, getModelCatalog, peekModelCatalog, type NanoGptModelCatalog } from "./catalog.js";
 import type {
   VideoGenerationCapabilities,
@@ -214,22 +214,24 @@ export async function resolveVideoApiKey(ctx: {
   agentDir?: string;
   env?: NodeJS.ProcessEnv;
 }): Promise<string | undefined> {
-  const inline = ctx.cfg?.models?.providers?.[PROVIDER_ID]?.apiKey;
-  if (typeof inline === "string" && inline.trim()) return inline.trim();
+  // Host sources can hand back an unresolved reference such as `NANOGPT_API_KEY`; keep looking past it.
+  const configured = ctx.cfg?.models?.providers?.[PROVIDER_ID]?.apiKey;
+  const inline = typeof configured === "string" ? usableApiKey(configured) : undefined;
+  if (inline) return inline;
 
-  const profileKey = await resolveProviderAuthProfileApiKey({
-    provider: PROVIDER_ID,
-    cfg: ctx.cfg,
-    agentDir: ctx.agentDir,
-    profileTypes: ["api_key"],
-  }).catch(() => undefined);
+  const profileKey = usableApiKey(
+    await resolveProviderAuthProfileApiKey({
+      provider: PROVIDER_ID,
+      cfg: ctx.cfg,
+      agentDir: ctx.agentDir,
+      profileTypes: ["api_key"],
+    }).catch(() => undefined),
+  );
   if (profileKey) return profileKey;
 
   // Env lookup goes through the SDK first so the host's own resolution rules apply.
   const env = ctx.env ?? process.env;
-  const sdkKey = resolveEnvApiKey(PROVIDER_ID, env, { config: ctx.cfg })?.apiKey;
-  if (sdkKey) return sdkKey;
-  return readDeclaredEnvApiKey(env);
+  return usableApiKey(resolveEnvApiKey(PROVIDER_ID, env, { config: ctx.cfg })?.apiKey) ?? readDeclaredEnvApiKey(env);
 }
 
 // ---------------------------------------------------------------------------

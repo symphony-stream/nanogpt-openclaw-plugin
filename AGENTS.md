@@ -56,6 +56,20 @@ Living document for Codex CLI + human contributors. Keep this updated when behav
 - `openclaw infer video providers` computes its `configured` flag from static facts only
   (config entries, saved profiles, built-in env tables), so it shows `false` for an env-only
   `nano-gpt` key even though auto-selection works. Do not "fix" the plugin for that flag.
+- In the Gateway's catalog context `ctx.resolveProviderApiKey()` can return the unresolved
+  reference `NANOGPT_API_KEY` instead of the key. The doc rule is that such markers are never
+  sent as tokens: `usableApiKey` rejects ALL_CAPS identifiers and the hook resolves the key itself.
+- `GET /api/v1/models` is public: an invalid key still gets an ordinary listing, so a rejected
+  credential cannot be seen there. The hook checks the key with the free usage endpoint and
+  reports `auth-rejected` (no rows) or `unavailable`.
+- OpenClaw takes whatever rows a custom `catalog.run` returns, even next to a failed outcome.
+  The documented "a failed listing keeps the saved rows" belongs to the host's own strict
+  discovery, not to a custom hook: returning seed rows replaced 610 saved models with 2, and
+  returning none left 0. Hence `auth-rejected` yields no rows and `unavailable` repeats the last
+  listing this process accepted for the same key. Verified on a real Gateway with both keys.
+- Only the typed catalog surface is public for external plugins: `catalog.run`,
+  `staticCatalog`, `ProviderCatalogResult.outcomes`, and `ctx.providerIds`. `liveModelDiscovery`
+  and `buildProvider` exist at runtime but ship without declarations.
 
 
 ## Commit and PR Conventions
@@ -140,17 +154,16 @@ Always link integration artifact paths when integration was run, e.g. `test_resu
 
 - Base URL: `https://nano-gpt.com/api/v1`
 - API mode: `openai-completions`
-- Auth: `NANOGPT_API_KEY`, resolved in this order — inline `models.providers.nano-gpt.apiKey`, the profile saved by onboarding, the SDK env lookup, then the declared env var as a last resort (see Host Contract Gotchas)
-- Catalog behavior: dynamic fetch, cache per session
+- Auth: `NANOGPT_API_KEY`, resolved in this order — inline `models.providers.nano-gpt.apiKey`, the profile saved by onboarding, the SDK env lookup, then the declared env var as a last resort. An unresolved reference such as the literal `NANOGPT_API_KEY` is never a key (see Host Contract Gotchas).
+- Catalog behavior: the manifest declares `modelCatalog.discovery.nano-gpt: "refreshable"`, so the Gateway runs the catalog hook itself at startup and keeps the accepted listing across restarts. The hook is auth-gated, answers with a `ready` outcome plus `modelIdCatalog`, and reuses one listing for 60 s per key.
 - Dynamic model resolution: enabled (`resolveDynamicModel`)
 - Usage endpoints: `fetchUsageSnapshot` + `fetchBalance`
 
 ## Behavior + Mapping Rules
 
 - NanoGPT model IDs may include slashes; pass model IDs through unchanged.
-- Map pricing from dollars-per-million-token to dollars-per-token:
-  - `inputCostPerToken = pricing.prompt / 1_000_000`
-  - `outputCostPerToken = pricing.completion / 1_000_000`
+- Pricing is USD per million tokens, the unit of OpenClaw's catalog rows and usage accounting. NanoGPT quotes `pricing.prompt` and `pricing.completion` in that unit already; copy them. Its cache prices are per thousand tokens: `cacheRead = cacheReadInputPer1kTokens * 1_000`, same for `cacheWrite`. Do not divide by a million.
+- Omit `contextWindow` when `context_length` is missing or not positive; the runtime supplies its own estimate. `maxTokens` is required on a row, so an unreported `max_output_tokens` falls back to `DEFAULT_MAX_OUTPUT_TOKENS`.
 - Map `vision: true` to `input: ["text", "image"]`.
 - Map `reasoning: true` to `reasoning: true`.
 - Do not refetch catalog on every inference call; fetch lazily and cache.

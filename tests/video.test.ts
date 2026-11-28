@@ -725,3 +725,24 @@ describe("buildVideoGenerationProvider", () => {
     expect(mockedIsConfigured).toHaveBeenCalledWith({ provider: "nano-gpt", profileTypes: ["api_key"], ...ctx });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Unresolved credential references
+// ---------------------------------------------------------------------------
+
+describe("resolveVideoApiKey with credential references", () => {
+  it("never returns an unresolved reference from config or a saved profile", async () => {
+    const markerCfg = { models: { providers: { "nano-gpt": { apiKey: "NANOGPT_API_KEY" } } } } as never;
+    mockedEnvKey.mockReturnValue(null);
+
+    // The reference is resolved through the environment instead.
+    mockedProfileKey.mockResolvedValue(undefined);
+    expect(await resolveVideoApiKey({ cfg: markerCfg, env: { NANOGPT_API_KEY: "env-only-key" } as never })).toBe("env-only-key");
+    // With nothing behind the reference there is no key at all.
+    expect(await resolveVideoApiKey({ cfg: markerCfg, env: {} })).toBeUndefined();
+
+    // A saved profile that only holds the reference is skipped the same way.
+    mockedProfileKey.mockResolvedValue("NANOGPT_API_KEY");
+    expect(await resolveVideoApiKey({ cfg: {} as never, env: { NANOGPT_API_KEY: "env-only-key" } as never })).toBe("env-only-key");
+  });
+});

@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { NanoGptApiError } from "../src/api";
 import {
+  checkApiKey,
+  DEFAULT_MAX_OUTPUT_TOKENS,
   fetchDynamicCatalog,
   fetchModelCatalog,
   getModelCatalog,
@@ -21,20 +24,35 @@ describe("mapNanoModelToOpenClaw", () => {
     const raw = {
       id: "openai/gpt-5.2",
       name: "GPT-5.2",
-      context_length: 128000,
-      max_output_tokens: 32768,
-      pricing: { prompt: 1.25, completion: 10 },
-      capabilities: { vision: true, reasoning: false },
+      context_length: 400000,
+      max_output_tokens: 128000,
+      pricing: { prompt: 1.75, completion: 14, cacheReadInputPer1kTokens: 0.000175 },
+      capabilities: { vision: true, reasoning: true },
     };
     const mapped = mapNanoModelToOpenClaw(raw);
     expect(mapped.id).toBe("nano-gpt/openai/gpt-5.2");
     expect(mapped.name).toBe("GPT-5.2");
-    expect(mapped.reasoning).toBe(false);
+    expect(mapped.reasoning).toBe(true);
     expect(mapped.input).toEqual(["text", "image"]);
-    expect(mapped.cost.input).toBe(1.25 / 1_000_000);
-    expect(mapped.cost.output).toBe(10 / 1_000_000);
-    expect(mapped.contextWindow).toBe(128_000);
-    expect(mapped.maxTokens).toBe(32_768);
+    expect(mapped.contextWindow).toBe(400_000);
+    expect(mapped.maxTokens).toBe(128_000);
+    expect(mapped.compat).toEqual({ supportsUsageInStreaming: true });
+    expect(mapped.cost.input).toBe(1.75);
+    expect(mapped.cost.output).toBe(14);
+    expect(mapped.cost.cacheRead).toBeCloseTo(0.175, 12);
+    expect(mapped.cost.cacheWrite).toBe(0);
+  });
+
+  it("reports prices per million tokens, the unit OpenClaw's catalog and usage accounting use", () => {
+    // NanoGPT quotes prompt and completion per million tokens and cache prices per thousand.
+    const claude = mapNanoModelToOpenClaw({
+      id: "anthropic/claude-opus-4.6",
+      pricing: { prompt: 5, completion: 25, cacheReadInputPer1kTokens: 0.0005, cacheWriteInputPer1kTokens: 0.00625 },
+    });
+    expect(claude.cost.input).toBe(5);
+    expect(claude.cost.output).toBe(25);
+    expect(claude.cost.cacheRead).toBeCloseTo(0.5, 12);
+    expect(claude.cost.cacheWrite).toBeCloseTo(6.25, 12);
   });
 
   it("handles missing name (falls back to id)", () => {
@@ -49,9 +67,11 @@ describe("mapNanoModelToOpenClaw", () => {
     expect(mapped.name).toBe("openai/gpt-5.2");
     expect(mapped.reasoning).toBe(true);
     expect(mapped.input).toEqual(["text"]);
+    expect(mapped.cost.input).toBe(1.25);
+    expect(mapped.cost.output).toBe(10);
   });
 
-  it("handles null context_length and max_output_tokens (uses defaults)", () => {
+  it("leaves the context window out when NanoGPT does not report it", () => {
     const raw = {
       id: "openai/gpt-5.2",
       name: "GPT-5.2",
@@ -61,8 +81,10 @@ describe("mapNanoModelToOpenClaw", () => {
       capabilities: { vision: false, reasoning: false },
     };
     const mapped = mapNanoModelToOpenClaw(raw);
-    expect(mapped.contextWindow).toBe(128_000);
-    expect(mapped.maxTokens).toBe(8_192);
+    // The runtime supplies its own estimate instead of trusting an invented limit.
+    expect("contextWindow" in mapped).toBe(false);
+    // A catalog row still needs an output budget.
+    expect(mapped.maxTokens).toBe(DEFAULT_MAX_OUTPUT_TOKENS);
   });
 
   it("handles null pricing (sets cost to 0)", () => {
@@ -75,8 +97,7 @@ describe("mapNanoModelToOpenClaw", () => {
       capabilities: { vision: false, reasoning: false },
     };
     const mapped = mapNanoModelToOpenClaw(raw);
-    expect(mapped.cost.input).toBe(0);
-    expect(mapped.cost.output).toBe(0);
+    expect(mapped.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   });
 
   it("handles missing capabilities (defaults to text-only, no reasoning)", () => {
@@ -90,6 +111,20 @@ describe("mapNanoModelToOpenClaw", () => {
     const mapped = mapNanoModelToOpenClaw(raw);
     expect(mapped.reasoning).toBe(false);
     expect(mapped.input).toEqual(["text"]);
+  });
+
+  it("ignores prices and limits that are not usable numbers and never prefixes an id twice", () => {
+    const mapped = mapNanoModelToOpenClaw({
+      id: "nano-gpt/m",
+      context_length: 0,
+      max_output_tokens: -5,
+      pricing: { prompt: "1.5" as unknown as number, completion: -2, cacheReadInputPer1kTokens: Number.NaN },
+    });
+    expect(mapped.id).toBe("nano-gpt/m");
+    expect(mapped.name).toBe("nano-gpt/m"); // no name: falls back to the raw id
+    expect(mapped.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    expect("contextWindow" in mapped).toBe(false);
+    expect(mapped.maxTokens).toBe(DEFAULT_MAX_OUTPUT_TOKENS);
   });
 });
 
@@ -114,110 +149,130 @@ describe("fetchDynamicCatalog", () => {
   it("returns null when no API key is available", async () => {
     const result = await fetchDynamicCatalog({
       resolveProviderApiKey: () => ({ apiKey: undefined }),
-    } as any);
+    } as never);
     expect(result).toBeNull();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it("returns catalog when API key is available", async () => {
-    const mockResponse = {
-      object: "list",
-      data: [
-        {
-          id: "openai/gpt-5.2",
-          name: "GPT-5.2",
-          context_length: 128000,
-          max_output_tokens: 32768,
-          pricing: { prompt: 1.25, completion: 10 },
-          capabilities: { vision: true, reasoning: false },
-        },
-        {
-          id: "anthropic/claude-opus-4.6",
-          name: "Claude Opus 4.6",
-          context_length: 200000,
-          max_output_tokens: 32768,
-          pricing: { prompt: 6, completion: 30 },
-          capabilities: { vision: true, reasoning: true },
-        },
-      ],
-    };
-
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve(mockResponse),
-    });
+  it("returns the catalog with the ids exactly as the server listed them", async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        object: "list",
+        data: [
+          {
+            id: "openai/gpt-5.2",
+            name: "GPT-5.2",
+            context_length: 400000,
+            max_output_tokens: 128000,
+            pricing: { prompt: 1.75, completion: 14 },
+            capabilities: { vision: true, reasoning: true },
+          },
+          {
+            id: "anthropic/claude-opus-4.6",
+            name: "Claude Opus 4.6",
+            context_length: 1000000,
+            max_output_tokens: 128000,
+            pricing: { prompt: 5, completion: 25 },
+            capabilities: { vision: true, reasoning: true },
+          },
+          { name: "row without an id is dropped" },
+        ],
+      }),
+    );
 
     const result = await fetchDynamicCatalog({
       resolveProviderApiKey: () => ({ apiKey: "test-key" }),
-    } as any);
+    } as never);
 
-    expect(result).not.toBeNull();
     expect(result?.api).toBe("openai-completions");
     expect(result?.baseUrl).toBe("https://nano-gpt.com/api/v1");
+    expect(result?.modelIds).toEqual(["openai/gpt-5.2", "anthropic/claude-opus-4.6"]);
     expect(result?.models).toHaveLength(2);
 
-    // Check first model
     const model1 = result?.models[0];
     expect(model1.id).toBe("nano-gpt/openai/gpt-5.2");
-    expect(model1.reasoning).toBe(false);
+    expect(model1.reasoning).toBe(true);
     expect(model1.input).toEqual(["text", "image"]);
-    expect(model1.contextWindow).toBe(128_000);
-    expect(model1.maxTokens).toBe(32_768);
+    expect(model1.contextWindow).toBe(400_000);
+    expect(model1.maxTokens).toBe(128_000);
 
-    // Check second model
     const model2 = result?.models[1];
     expect(model2.id).toBe("nano-gpt/anthropic/claude-opus-4.6");
     expect(model2.reasoning).toBe(true);
     expect(model2.input).toEqual(["text", "image"]);
-    expect(model2.contextWindow).toBe(200_000);
-    expect(model2.maxTokens).toBe(32_768);
+    expect(model2.contextWindow).toBe(1_000_000);
+    expect(model2.maxTokens).toBe(128_000);
   });
 
-  it("throws on non-ok response", async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: false,
-      status: 401,
-      statusText: "Unauthorized",
-    });
+  it("keeps an empty successful listing empty", async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ object: "list", data: [] }));
+    const result = await fetchDynamicCatalog({ resolveProviderApiKey: () => ({ apiKey: "test-key" }) } as never);
+    expect(result).toMatchObject({ models: [], modelIds: [] });
+  });
 
-    await expect(
-      fetchDynamicCatalog({
-        resolveProviderApiKey: () => ({ apiKey: "bad-key" }),
-      } as any)
-    ).rejects.toThrow("NanoGPT catalog fetch failed: 401 Unauthorized");
+  it("authenticates with the bearer key and bounds the request with a timeout signal", async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ data: [] }));
+    await fetchDynamicCatalog({ resolveProviderApiKey: () => ({ apiKey: "test-key" }) } as never);
+
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(String(url)).toBe("https://nano-gpt.com/api/v1/models?detailed=true");
+    expect(requestHeaders(init as RequestInit)).toMatchObject({
+      authorization: "Bearer test-key",
+      "content-type": "application/json",
+    });
+    expect((init as RequestInit).signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("follows the caller's abort signal so shutdown can cancel the listing", async () => {
+    const controller = new AbortController();
+    mockFetch.mockResolvedValueOnce(jsonResponse({ data: [] }));
+    await fetchDynamicCatalog({
+      resolveProviderApiKey: () => ({ apiKey: "test-key" }),
+      signal: controller.signal,
+    } as never);
+    controller.abort();
+    expect((mockFetch.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true);
+  });
+
+  it("reports a rejected listing with the HTTP status and the vendor message", async () => {
+    mockFetch.mockResolvedValueOnce(new Response('{"error":"Incorrect API key"}', { status: 401 }));
+    const error = await fetchDynamicCatalog({
+      resolveProviderApiKey: () => ({ apiKey: "bad-key" }),
+    } as never).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(NanoGptApiError);
+    expect(error).toMatchObject({ status: 401, message: "NanoGPT catalog fetch failed: HTTP 401 — Incorrect API key" });
   });
 
   it("handles missing/null fields in API response", async () => {
-    const mockResponse = {
-      object: "list",
-      data: [
-        {
-          id: "openai/gpt-5.2",
-          // missing name
-          context_length: null, // null
-          max_output_tokens: 32768,
-          pricing: { prompt: null, completion: 10 }, // null prompt
-          capabilities: { vision: false, reasoning: null }, // null reasoning
-        },
-      ],
-    };
-
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve(mockResponse),
-    });
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        object: "list",
+        data: [
+          {
+            id: "openai/gpt-5.2",
+            // missing name
+            context_length: null, // null
+            max_output_tokens: 32768,
+            pricing: { prompt: null, completion: 10 }, // null prompt
+            capabilities: { vision: false, reasoning: null }, // null reasoning
+          },
+        ],
+      }),
+    );
 
     const result = await fetchDynamicCatalog({
       resolveProviderApiKey: () => ({ apiKey: "test-key" }),
-    } as any);
+    } as never);
 
     expect(result?.models).toHaveLength(1);
     const model = result?.models[0];
     expect(model.id).toBe("nano-gpt/openai/gpt-5.2");
     expect(model.name).toBe("openai/gpt-5.2"); // falls back to id
-    expect(model.contextWindow).toBe(128_000); // default for null
+    expect("contextWindow" in model).toBe(false); // not reported, so not invented
     expect(model.maxTokens).toBe(32_768);
     expect(model.cost.input).toBe(0); // null pricing -> 0
-    expect(model.cost.output).toBe(10 / 1_000_000);
+    expect(model.cost.output).toBe(10); // per million tokens, as quoted
     expect(model.reasoning).toBe(false); // null reasoning -> false
     expect(model.input).toEqual(["text"]); // no vision -> text-only
   });
@@ -394,5 +449,43 @@ describe("summarizePricing", () => {
   it("says so when the pricing shape is unknown or missing", () => {
     expect(summarizePricing("video", null)).toBe("unknown");
     expect(summarizePricing("image", { tariffs: [] })).toBe("see catalog");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Credential check alongside the public model list
+// ---------------------------------------------------------------------------
+
+describe("checkApiKey", () => {
+  const realFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    vi.restoreAllMocks();
+  });
+
+  const respond = (status: number, body: unknown) =>
+    vi.fn(async () => jsonResponse(body, { status })) as unknown as typeof fetch;
+
+  it("accepts a key the usage endpoint answers", async () => {
+    const fetchFn = respond(200, { active: true });
+    await expect(checkApiKey("sk-nano-test", { fetchFn })).resolves.toBe("ok");
+
+    const [url, init] = (fetchFn as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(String(url)).toBe("https://nano-gpt.com/api/subscription/v1/usage");
+    expect(requestHeaders(init as RequestInit).authorization).toBe("Bearer sk-nano-test");
+  });
+
+  it("rejects a key the usage endpoint refuses with 401 or 403", async () => {
+    await expect(checkApiKey("bad", { fetchFn: respond(401, { error: "Missing or invalid inference API key" }) })).resolves.toBe("rejected");
+    await expect(checkApiKey("bad", { fetchFn: respond(403, {}) })).resolves.toBe("rejected");
+  });
+
+  it("stays unknown on any other failure, so a broken check never blocks a listing", async () => {
+    await expect(checkApiKey("k", { fetchFn: respond(500, {}) })).resolves.toBe("unknown");
+    const offline = vi.fn(async () => {
+      throw new Error("ECONNRESET");
+    }) as unknown as typeof fetch;
+    await expect(checkApiKey("k", { fetchFn: offline })).resolves.toBe("unknown");
   });
 });

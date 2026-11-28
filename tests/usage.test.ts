@@ -257,3 +257,20 @@ describe("usage hooks", () => {
     expect(describeError("plain")).toBe("plain");
   });
 });
+
+describe("resolveUsageAuth with credential references", () => {
+  it("skips a candidate that is only an env var reference", async () => {
+    const legacy = vi.fn(() => undefined);
+    expect(
+      await resolveUsageAuth({
+        provider: PROVIDER_ID,
+        env: { NANOGPT_API_KEY: "env-only-key" },
+        resolveApiKeyCandidatesFromConfigAndStore: async () => ["NANOGPT_API_KEY"],
+        resolveApiKeyFromConfigAndStore: legacy,
+      } as never),
+    ).toEqual({ token: "env-only-key" });
+
+    expect(legacy).toHaveBeenCalledWith({ providerIds: [PROVIDER_ID] });
+    expect(await resolveUsageAuth({ provider: PROVIDER_ID, env: {}, resolveApiKeyCandidatesFromConfigAndStore: async () => ["NANOGPT_API_KEY"], resolveApiKeyFromConfigAndStore: () => "NANOGPT_API_KEY" } as never)).toBeNull();
+  });
+});

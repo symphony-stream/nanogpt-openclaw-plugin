@@ -14,8 +14,12 @@ export interface NanoGPTModel {
   context_length?: number | null;
   max_output_tokens?: number | null;
   pricing?: {
+    /** USD per million tokens (`unit: "per_million_tokens"`). */
     prompt?: number | null;
     completion?: number | null;
+    /** USD per thousand tokens. */
+    cacheReadInputPer1kTokens?: number | null;
+    cacheWriteInputPer1kTokens?: number | null;
     currency?: string | null;
     unit?: string | null;
   } | null;

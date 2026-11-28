@@ -10,8 +10,11 @@ subscription tracking through nano-gpt.com.
 
 ## Features
 
-- Text models: dynamic catalog from `https://nano-gpt.com/api/v1/models?detailed=true`
-  with vision, reasoning, context window and pricing filled in per model.
+- Text models: live catalog from `https://nano-gpt.com/api/v1/models?detailed=true`
+  with vision, reasoning, context window and prices (USD per million tokens,
+  including cache) filled in per model. The Gateway refreshes the list itself
+  and keeps the last accepted one across restarts, so new NanoGPT models appear
+  without a plugin update.
 - Video generation through OpenClaw's `video_generate` tool. Modes, durations,
   resolutions and aspect ratios are read per model from the live
   `/api/v1/video-models` catalog instead of hardcoded tables.
@@ -62,9 +65,14 @@ The key may also live in the `NANOGPT_API_KEY` environment variable (for example
 Reference any NanoGPT model with the `nano-gpt/` prefix:
 
 ```bash
-openclaw models list --provider nano-gpt --refresh
+openclaw models list --provider nano-gpt
 openclaw models set nano-gpt/anthropic/claude-opus-4.6
 ```
+
+The Gateway loads the model list when it starts and after a plugin reload; the
+first listing of a fresh install appears a few seconds after startup. A
+rejected key lists no `nano-gpt` models until it is fixed, and a model id you
+type still resolves even when it is not in the list.
 
 ### Video
 

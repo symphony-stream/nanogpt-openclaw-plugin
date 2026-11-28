@@ -13,7 +13,7 @@ import type {
   ProviderResolveUsageAuthContext,
   ProviderResolvedUsageAuth,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { nanoGptRequest, readDeclaredEnvApiKey, type NanoGptRequestOptions } from "./api.js";
+import { nanoGptRequest, readDeclaredEnvApiKey, usableApiKey, type NanoGptRequestOptions } from "./api.js";
 import type { ProviderUsageSnapshot } from "./sdk.js";
 import type { NanoGPTBalance, NanoGPTQuotaWindow, NanoGPTSubscriptionUsage } from "./types.js";
 
@@ -184,8 +184,11 @@ export async function resolveUsageAuth(
   const candidates = ctx.resolveApiKeyCandidatesFromConfigAndStore
     ? await ctx.resolveApiKeyCandidatesFromConfigAndStore({ providerIds })
     : [];
+  // An unresolved reference such as `NANOGPT_API_KEY` is not a token; skip it.
   const apiKey =
-    candidates[0] ?? ctx.resolveApiKeyFromConfigAndStore({ providerIds }) ?? readDeclaredEnvApiKey(ctx.env);
+    candidates.map(usableApiKey).find(Boolean) ??
+    usableApiKey(ctx.resolveApiKeyFromConfigAndStore({ providerIds })) ??
+    readDeclaredEnvApiKey(ctx.env);
   return apiKey ? { token: apiKey } : null;
 }
 

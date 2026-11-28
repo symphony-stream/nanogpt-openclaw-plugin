@@ -20,6 +20,22 @@ export function readDeclaredEnvApiKey(env: NodeJS.ProcessEnv = process.env): str
   return undefined;
 }
 
+/**
+ * True for a value that only names a credential, such as the env var reference
+ * `NANOGPT_API_KEY`. Host contexts can hand such references back unresolved,
+ * and NanoGPT keys are never ALL_CAPS identifiers, so one must never be sent
+ * as a bearer token.
+ */
+export function isCredentialReference(value: string | null | undefined): boolean {
+  return typeof value === "string" && /^[A-Z][A-Z0-9_]{2,}$/.test(value.trim());
+}
+
+/** Returns the key unless it is empty or merely a credential reference. */
+export function usableApiKey(value: string | null | undefined): string | undefined {
+  const key = typeof value === "string" ? value.trim() : "";
+  return key && !isCredentialReference(key) ? key : undefined;
+}
+
 /** Error with the HTTP status and the vendor error type (`RATE_LIMITED`, ...) attached. */
 export class NanoGptApiError extends Error {
   readonly status: number;
